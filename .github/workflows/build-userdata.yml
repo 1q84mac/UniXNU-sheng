@@ -1,0 +1,77 @@
+name: build-userdata
+
+# Builds only userdata-root.img (macOS 27.3 26C5035r) for sheng according to
+# README section 4: ./unixnu build userdata -D ../device --os macos-27 --ipsw <URL>
+# Runs on a GitHub macOS runner because the IPSW disk images are AEA encrypted
+# and need /usr/bin/aea plus hdiutil.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-userdata-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  userdata:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      IPSW_URL: https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw
+      UNIXNU_IPSW_JOBS: '64'
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /Users/runner/Library/Android /Users/runner/Library/Developer/CoreSimulator /Users/runner/Library/Caches/Homebrew 2>/dev/null || true
+          df -h /
+      - name: Check out device sources
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - name: Check out UniXNU core at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install ipsw (AEA key) and zstd
+        run: brew install blacktop/tap/ipsw zstd
+      - name: Build userdata (dry run)
+        working-directory: UniXNU
+        run: ./unixnu build userdata -D ../device --os macos-27 --ipsw "$IPSW_URL" --dry-run
+      - name: Build userdata root image
+        working-directory: UniXNU
+        run: ./unixnu build userdata -D ../device --os macos-27 --ipsw "$IPSW_URL"
+      - name: Stage and compress
+        run: |
+          set -euo pipefail
+          target=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata
+          ls -la "$target"
+          cat "$target/userdata-root.json"
+          mkdir -p artifacts
+          cp "$target/userdata-root.json" artifacts/userdata-root.json
+          rm -rf UniXNU/out/ipsw
+          df -h /
+          zstd -T0 -3 --sparse "$target/userdata-root.img" -o artifacts/userdata-root.img.zst -f
+          rm -f "$target/userdata-root.img"
+          cd artifacts
+          split -b 3500m userdata-root.img.zst userdata-root.img.zst.part-
+          rm -f userdata-root.img.zst
+          ls -la
+          sha256sum * > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: userdata-macos-27.3-26C5035r
+          path: artifacts/
+          compression-level: 0
+          retention-days: 3
