@@ -104,3 +104,5 @@ task:
   artifacts:
     path: "images-27-16k-16gb.tgz"
     type: application/gzip
+
+# trigger 1
