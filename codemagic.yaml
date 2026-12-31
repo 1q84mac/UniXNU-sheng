@@ -1,0 +1,104 @@
+workflows:
+  ipados-27-16gb:
+    name: ipados-27-16k-16gb
+    instance_type: mac_mini_m2
+    max_build_duration: 360
+    environment:
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        OS_INPUT: "27"
+        PAGE_INPUT: "16k"
+        RAM_INPUT: "16gb"
+        INIT_DATA: "true"
+        UNIXNU_UNIQUE_CHIP_ID: "00000001"
+        UNIXNU_LAB_PASSWORD: "password"
+      xcode: latest
+    scripts:
+      - name: build ipados 16gb images
+        script: |
+          set -euo pipefail
+          echo "repo=$PWD branch=$CM_BRANCH"
+          git submodule update --init --recursive || true
+
+          eval "$(python3 - configs/companion-pins.toml <<'PY'
+          import sys, tomllib
+          d = tomllib.loads(open(sys.argv[1], encoding='utf-8').read())
+          for k in ('unixnu', 'nativemetal', 'uefi'):
+              print(f"PIN_{k.upper()}={d['companion'][k]['commit']}")
+          PY
+          )"
+          echo "pins: $PIN_UNIXNU $PIN_NATIVEMETAL $PIN_UEFI"
+
+          clone_at() {
+            local path="$1" url="$2" sha="$3" sub="$4"
+            mkdir -p "$path"; git -C "$path" init -q
+            git -C "$path" remote add origin "$url" 2>/dev/null || true
+            git -C "$path" fetch -q --depth 1 origin "$sha"
+            git -C "$path" checkout -q FETCH_HEAD
+            if [ "$sub" = 1 ]; then git -C "$path" submodule update --init --recursive; fi
+          }
+          clone_at UniXNU https://github.com/UniXNU/UniXNU.git "$PIN_UNIXNU" 1
+          clone_at NativeMetal https://github.com/UniXNU/NativeMetal.git "$PIN_NATIVEMETAL" 0
+          clone_at uefi-sheng https://github.com/UniXNU/uefi-sheng.git "$PIN_UEFI" 0
+
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode found"; ls /Applications | head -30; exit 1; }
+          export DEVELOPER_DIR="$XCODE_DEV"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          TOOLCHAIN_DIR="$PWD/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          export CLANG_BIN="$TOOLCHAIN_DIR/"
+          export NATIVE_METAL_DIR="$PWD/NativeMetal"
+          export UNIXNU_NATIVEMETAL_DIR="$PWD/NativeMetal"
+          export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            RUST_CHANNEL=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+          fi
+          echo "rust channel: $RUST_CHANNEL"
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ] || exit 1
+
+          export INIT_DATA=true OS_PROFILE="$OS_INPUT" PAGE_SIZE="$PAGE_INPUT" RAM_TARGET="$RAM_INPUT" USES_SEED=true
+          scripts/package.sh --os "$OS_PROFILE" --page-size "$PAGE_SIZE" --ram "$RAM_TARGET" --gpu-backend native --unixnu "$PWD/UniXNU" --uefi "$PWD/uefi-sheng" --init-data
+
+          WORK="$PWD/UniXNU/out/sheng/ipados-27.0.1-24A446/sheng_ipados27"
+          ls -la "$WORK/boot" "$WORK/payload" "$WORK/kernel" "$WORK/package.manifest.json" "$WORK/runtime" || true
+          tar -czf "$PWD/images-27-16k-16gb.tgz" -C "$WORK" boot payload kernel package.manifest.json runtime/data.dbr runtime/inputs.json
+          shasum -a 256 "$PWD/images-27-16k-16gb.tgz" | tee "$PWD/images.sha256"
+    artifacts:
+      - images-27-16k-16gb.tgz
+      - images.sha256
