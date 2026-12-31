@@ -76,6 +76,12 @@ workflows:
           export NATIVE_METAL_DIR="$PWD/NativeMetal"
           export UNIXNU_NATIVEMETAL_DIR="$PWD/NativeMetal"
           export PATH="$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH"
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME="$HOME/.rustup"
+          mkdir -p "$CARGO_HOME/bin"
+          echo "HOME=$HOME CARGO_HOME=$CARGO_HOME RUSTUP_HOME=$RUSTUP_HOME"
+          echo "which rustup=$(command -v rustup || true) which cargo=$(command -v cargo || true) which rustc=$(command -v rustc || true)"
+          ls -la "$CARGO_HOME/bin" 2>/dev/null | head -30 || true
 
           RUST_CHANNEL="stable"
           if [ -f "NativeMetal/rust-toolchain.toml" ]; then
@@ -90,9 +96,27 @@ workflows:
           echo "rust channel: $RUST_CHANNEL"
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
+          rustup toolchain list
+          for b in rustup rustc cargo; do
+            if [ ! -x "$CARGO_HOME/bin/$b" ]; then
+              src="$(command -v "$b" || true)"
+              if [ -n "$src" ]; then ln -sf "$src" "$CARGO_HOME/bin/$b"; fi
+            fi
+          done
+          if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
+            TCBIN="$(ls -d "$RUSTUP_HOME"/toolchains/*/bin 2>/dev/null | head -n 1 || true)"
+            if [ -n "$TCBIN" ]; then
+              for b in cargo rustc rustdoc; do
+                if [ -x "$TCBIN/$b" ]; then ln -sf "$TCBIN/$b" "$CARGO_HOME/bin/$b"; fi
+              done
+            fi
+          fi
+          ls -la "$CARGO_HOME/bin" | head -30
+          "$CARGO_HOME/bin/cargo" --version
+          "$CARGO_HOME/bin/rustc" --version
 
           ok=1
-          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd; do
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd cargo rustc rustup; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           [ "$ok" = 1 ] || exit 1
